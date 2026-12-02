@@ -79,8 +79,8 @@ const toggleSelectAll = () => {
                 <span class="label">Sort by:</span>
                 <el-select v-model="localSortBy" style="width: 120px" @change="handleSortChange">
                     <el-option label="Date" value="date" />
-                    <el-option label="Filename" value="href" />
-                    <el-option label="Title" value="description" />
+                    <el-option label="Filename" value="href" :disabled="displayMode === 'gallery'" />
+                    <el-option label="Title" value="description" :disabled="displayMode === 'gallery'" />
                 </el-select>
                 <el-select v-model="localSortOrder" style="width: 100px" @change="handleSortChange">
                     <el-option label="Desc" value="desc" />

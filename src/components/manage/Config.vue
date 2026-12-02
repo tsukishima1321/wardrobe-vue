@@ -3,6 +3,30 @@ import { ref, onMounted } from 'vue';
 import { ElMessage, ElInput } from 'element-plus';
 import { useMapSettings, saveMapSettings } from '@/composables/useMapSettings';
 import { mapProviders } from '@/maps/providers';
+import { getSauceNaoConfig, saveSauceNaoConfig, sauceNaoErrorMessage } from '@/api/saucenao';
+
+const sauceNaoKey = ref('');
+const sauceNaoConfigured = ref(false);
+const savingSauceNao = ref(false);
+const loadSauceNao = async () => {
+    try {
+        sauceNaoConfigured.value = (await getSauceNaoConfig()).configured;
+    } catch (error) {
+        ElMessage.error(sauceNaoErrorMessage(error, '无法读取 SauceNAO 配置。'));
+    }
+};
+const updateSauceNao = async (key: string) => {
+    savingSauceNao.value = true;
+    try {
+        sauceNaoConfigured.value = (await saveSauceNaoConfig(key)).configured;
+        sauceNaoKey.value = '';
+        ElMessage.success(key ? 'SauceNAO API Key 已保存' : 'SauceNAO API Key 已移除');
+    } catch (error) {
+        ElMessage.error(sauceNaoErrorMessage(error, '保存 SauceNAO 配置失败。'));
+    } finally {
+        savingSauceNao.value = false;
+    }
+};
 
 const settings = useMapSettings();
 const mapProvider = ref(settings.value.provider);
@@ -41,6 +65,7 @@ onMounted(() => {
     useLocalImagebed.value = localImagebedSetting === 'true';
     const localImagebedPathSetting = window.localStorage.getItem('localImagebedPath');
     localImagebedPath.value = localImagebedPathSetting || '';
+    void loadSauceNao();
 });
 </script>
 
@@ -64,6 +89,17 @@ onMounted(() => {
             </el-form-item>
             <p class="setting-hint">用于照片地图和地图选点，保存在当前浏览器。</p>
             <el-button type="primary" native-type="submit">保存地图设置</el-button>
+        </el-form>
+        <el-divider />
+        <h2>SauceNAO</h2>
+        <el-form label-position="top" @submit.prevent="sauceNaoKey.trim() && updateSauceNao(sauceNaoKey.trim())">
+            <el-form-item label="API Key">
+                <el-input v-model="sauceNaoKey" type="password" show-password autocomplete="off"
+                    :disabled="savingSauceNao" :placeholder="sauceNaoConfigured ? '已配置 · 输入新密钥可替换' : '输入 SauceNAO API Key'"
+                    aria-label="SauceNAO API Key" />
+            </el-form-item>
+            <el-button type="primary" native-type="submit" :disabled="!sauceNaoKey.trim()" :loading="savingSauceNao">保存 API Key</el-button>
+            <el-button v-if="sauceNaoConfigured" :disabled="savingSauceNao" @click="updateSauceNao('')">移除</el-button>
         </el-form>
     </el-card>
 </template>

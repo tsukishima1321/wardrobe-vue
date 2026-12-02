@@ -6,23 +6,14 @@ import { useRouter } from 'vue-router';
 import { onMounted, onUnmounted, ref, computed } from 'vue';
 import { AuthenticationError, refreshAccessToken } from '@/api/token';
 import { openQuickCapture } from '@/composables/useQuickCapture';
-import { clearReadMessages as clearReadMessagesRequest, createMessageStream, getMessageList, markMessageRead } from '@/api/componentRequests';
+import { clearReadMessages as clearReadMessagesRequest, createMessageStream, getMessageList, markMessageRead, type MessageData } from '@/api/componentRequests';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-
-interface MessageData {
-    id?: number;
-    type: string;
-    text: string;
-    level: string;
-    timestamp: string;
-    status: string;
-    link?: string;
-}
 
 const router = useRouter();
 let messageStream: EventSource | null = null;
 const messages = ref<MessageData[]>([]);
+let lastMessageId: number | undefined;
 const dialogVisible = ref(false);
 const currentMessage = ref<MessageData | null>(null);
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -107,6 +98,7 @@ const handleAuthenticationFailure = () => {
     localStorage.removeItem('wardrobe-access-token');
     localStorage.removeItem('wardrobe-refresh-token');
     messages.value = [];
+    lastMessageId = undefined;
     if (!isUnmounted && router.currentRoute.value.name !== 'login') {
         router.replace('/login');
     }
@@ -127,11 +119,18 @@ const connectMessageStream = (token: string) => {
         return;
     }
     closeMessageStream();
-    messageStream = createMessageStream(token);
+    messageStream = createMessageStream(token, lastMessageId);
     messageStream.onmessage = (event) => {
         const data = JSON.parse(event.data) as MessageData;
-        console.log('Received message:', data);
-        messages.value.push(data);
+        if (!data.replacesType) lastMessageId = Math.max(lastMessageId ?? 0, data.id ?? 0);
+        if (data.id !== undefined && messages.value.some(message => message.id === data.id)) return;
+
+        const remaining = data.replacesType
+            ? messages.value.filter(message => message.type !== data.type)
+            : messages.value;
+        messages.value = [data, ...remaining].sort((a, b) =>
+            b.timestamp.localeCompare(a.timestamp) || (b.id ?? 0) - (a.id ?? 0),
+        );
     };
     messageStream.onerror = () => {
         closeMessageStream();
@@ -172,7 +171,9 @@ const initializeMessages = async () => {
     }
 
     try {
-        messages.value = await getMessageList() as MessageData[];
+        messages.value = await getMessageList();
+        lastMessageId = Math.max(0, ...messages.value
+            .filter(message => !message.replacesType).map(message => message.id ?? 0));
         const currentToken = localStorage.getItem('wardrobe-access-token');
         if (!currentToken) {
             handleAuthenticationFailure();

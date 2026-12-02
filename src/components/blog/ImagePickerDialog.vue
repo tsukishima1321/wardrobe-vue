@@ -5,8 +5,10 @@ import type { UploadFile } from 'element-plus';
 import { Search, Upload as UploadIcon, Check, ArrowLeft } from '@element-plus/icons-vue';
 import { GetImageSrc, ResponseWithError } from '@/api/token';
 import { executeOcrMission, listCollectionImages, searchCollections, searchImages, uploadImage } from '@/api/componentRequests';
-import type { SearchRequest } from '@/api/componentRequests';
+import type { ImageProperty, SearchRequest } from '@/api/componentRequests';
 import { mockCollectionItems, mockCollections, mockImages } from '@/mocks/blog';
+import SauceNaoButton from '@/components/saucenao/SauceNaoButton.vue';
+import { mergeImageProperties, saveSauceNaoProperties, sauceNaoErrorMessage } from '@/api/saucenao';
 import ImageMetadataEditor from '@/components/upload/ImageMetadataEditor.vue';
 import type { ImageMetadataValue } from '@/components/upload/types';
 import { localDateString, type BlogImageResult } from '@/api/blog';
@@ -46,7 +48,13 @@ const selected = ref<BlogImageResult[]>([]);
 const uploadFile = ref<File | null>(null);
 const uploadPreview = ref('');
 const uploadMetadata = ref<ImageMetadataValue>(emptyMetadata());
+const recognizedProperties = ref<ImageProperty[]>([]);
+const applyRecognition = (identified: ImageProperty[]) => {
+    recognizedProperties.value = mergeImageProperties(recognizedProperties.value, identified);
+    uploadMetadata.value.properties = mergeImageProperties(uploadMetadata.value.properties, identified);
+};
 const uploadingInsert = ref(false);
+const normalizingProperty = ref(false);
 const collections = ref<BlogImageResult[]>([]);
 const collectionsLoading = ref(false);
 const collectionQuery = ref('');
@@ -212,6 +220,8 @@ const reset = () => {
     uploadFile.value = null;
     uploadPreview.value = '';
     uploadMetadata.value = emptyMetadata();
+    recognizedProperties.value = [];
+    normalizingProperty.value = false;
     page.value = 1;
     query.value = '';
     activeTab.value = 'library';
@@ -264,6 +274,7 @@ const onSingleFileChange = (file: UploadFile) => {
     const oldAutoTitle = oldName.substring(0, oldName.lastIndexOf('.')) || oldName;
     const wasAutoTitle = !uploadMetadata.value.title.trim() || uploadMetadata.value.title === oldAutoTitle;
 
+    if (uploadFile.value && uploadFile.value !== raw) clearUploadFile();
     uploadFile.value = raw;
     uploadMetadata.value.location = undefined;
     if (!props.mock) {
@@ -273,7 +284,7 @@ const onSingleFileChange = (file: UploadFile) => {
     }
     const reader = new FileReader();
     reader.onload = (event) => {
-        uploadPreview.value = event.target?.result as string;
+        if (uploadFile.value === raw) uploadPreview.value = event.target?.result as string;
     };
     reader.readAsDataURL(raw);
     if (wasAutoTitle) {
@@ -289,9 +300,12 @@ const clearUploadFile = () => {
     uploadFile.value = null;
     uploadPreview.value = '';
     uploadMetadata.value = emptyMetadata();
+    recognizedProperties.value = [];
+    normalizingProperty.value = false;
 };
 
 const uploadAndInsert = async () => {
+    if (normalizingProperty.value) return;
     if (!uploadFile.value) {
         ElMessage.warning('请先选择一张图片');
         return;
@@ -331,6 +345,9 @@ const uploadAndInsert = async () => {
         } catch (error) {
             if (error instanceof ResponseWithError && error.data?.md5) {
                 md5 = error.data.md5;
+                const identified = recognizedProperties.value.filter(({ name, value }) =>
+                    uploadMetadata.value.properties.some(property => property.name === name && property.value === value));
+                if (identified.length) await saveSauceNaoProperties(md5, identified);
                 ElMessage.info('图片已存在，直接引用已有图片');
             } else {
                 throw error;
@@ -355,7 +372,7 @@ const uploadAndInsert = async () => {
         visible.value = false;
     } catch (error) {
         console.error('upload image for article failed', error);
-        ElMessage.error('上传图片失败');
+        ElMessage.error(sauceNaoErrorMessage(error, '上传图片失败'));
     } finally {
         uploadingInsert.value = false;
     }
@@ -482,15 +499,18 @@ const confirm = () => {
                             class="upload-preview-image" />
                         <div class="upload-preview-actions">
                             <span class="upload-file-name">{{ uploadFile?.name }}</span>
-                            <el-button link type="danger" @click="clearUploadFile">重新选择</el-button>
+                            <SauceNaoButton v-if="uploadFile && !mock" :image="uploadFile" :apply="applyRecognition"
+                                :disabled="uploadingInsert" />
+                            <el-button link type="danger" :disabled="uploadingInsert || normalizingProperty" @click="clearUploadFile">重新选择</el-button>
                         </div>
                     </div>
 
-                    <ImageMetadataEditor v-if="uploadFile" v-model="uploadMetadata" compact show-ocr :mock="mock" />
+                    <ImageMetadataEditor v-if="uploadFile" v-model="uploadMetadata"
+                        v-model:normalizing-property="normalizingProperty" compact show-ocr :mock="mock" />
 
                     <div class="upload-actions">
                         <el-button type="primary" :loading="uploadingInsert"
-                            :disabled="!uploadFile || !uploadMetadata.title.trim()" @click="uploadAndInsert">
+                            :disabled="!uploadFile || !uploadMetadata.title.trim() || normalizingProperty" @click="uploadAndInsert">
                             上传并插入文章
                         </el-button>
                     </div>
@@ -738,6 +758,7 @@ const confirm = () => {
 }
 
 .upload-file-name {
+    flex: 1;
     color: #909399;
     font-size: 12px;
     overflow: hidden;

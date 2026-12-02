@@ -2,11 +2,10 @@
 import { computed, onMounted, ref, watch, nextTick } from 'vue';
 import { useRoute } from 'vue-router';
 import L from 'leaflet';
-import 'leaflet.markercluster';
-import 'leaflet.markercluster/dist/MarkerCluster.css';
 import MapCanvas from '@/components/location/MapCanvas.vue';
 import { getLocatedImages, locationLabel, type LocatedImage } from '@/api/location';
 import { GetImageSrc } from '@/api/token';
+import { createPhotoCluster, createPhotoMarker, photoThumbnail } from '@/maps/photoMarkers';
 import { Search, Location, Refresh } from '@element-plus/icons-vue';
 
 const route = useRoute();
@@ -22,7 +21,6 @@ const dateRange = ref<[string, string] | null>(null);
 let map: L.Map | undefined;
 let clusters: L.MarkerClusterGroup;
 const markers = new Map<string, L.Marker>();
-const thumbnail = (src: string) => GetImageSrc(`/imagebed/thumbnails/small/${src}`);
 const filtered = computed(() => images.value.filter((image) => {
     const text = `${image.title} ${image.location.name} ${image.date || ''}`.toLocaleLowerCase();
     const matchesDate = !dateRange.value || (image.date && image.date >= dateRange.value[0] && image.date <= dateRange.value[1]);
@@ -55,18 +53,7 @@ const renderMarkers = () => {
     markers.clear();
     const layers: L.Marker[] = [];
     for (const image of filtered.value) {
-        const element = document.createElement('div');
-        element.className = 'photo-marker-content';
-        const img = document.createElement('img');
-        img.src = thumbnail(image.src);
-        img.alt = '';
-        img.loading = 'lazy';
-        element.append(img);
-        const marker = L.marker([image.location.latitude, image.location.longitude], {
-            icon: L.divIcon({ className: 'photo-marker', html: element, iconSize: [48, 48], iconAnchor: [24, 24] }),
-            title: image.title || '未命名照片',
-        });
-        marker.on('click', () => { selected.value = image; });
+        const marker = createPhotoMarker(image, (photo) => { selected.value = photo; });
         markers.set(image.src, marker);
         layers.push(marker);
     }
@@ -92,13 +79,7 @@ const restoreView = () => {
 };
 const ready = (instance: L.Map) => {
     map = instance;
-    clusters = L.markerClusterGroup({
-        maxClusterRadius: 60, chunkedLoading: true, spiderfyOnMaxZoom: true,
-        showCoverageOnHover: false,
-        iconCreateFunction: (cluster) => L.divIcon({
-            html: `<span>${cluster.getChildCount()}</span>`, className: 'photo-cluster', iconSize: [48, 48],
-        }),
-    }).addTo(map);
+    clusters = createPhotoCluster({ chunkedLoading: true }).addTo(map);
     map.on('moveend', () => {
         updateViewport();
         const center = map!.getCenter();
@@ -162,7 +143,7 @@ onMounted(load);
                 </div>
                 <div class="photo-list">
                     <button v-for="image in cards" :key="image.src" class="photo-card" :class="{ active: selected?.src === image.src }" @click="focus(image)">
-                        <img :src="thumbnail(image.src)" :alt="image.title || '照片'" loading="lazy" />
+                        <img :src="photoThumbnail(image.src)" :alt="image.title || '照片'" loading="lazy" />
                         <span class="card-info"><strong>{{ image.title || '未命名照片' }}</strong><span>{{ image.date || '日期未设置' }}</span><span>{{ locationLabel(image.location) }}</span></span>
                     </button>
                     <el-button v-if="visibleImages.length > cards.length" text @click="limit += 60">加载更多照片</el-button>
@@ -204,11 +185,6 @@ h1 { font-size: 23px; font-weight: 650; color: #24382f; margin: 0; }
 .empty-state { padding: 70px 24px; text-align: center; color: #89968d; }
 .empty-state h2 { font-size: 17px; color: #3c5143; margin: 20px 0 10px; }
 .empty-state p { font-size: 13px; line-height: 1.8; }
-:deep(.photo-marker) { background: transparent; border: 0; }
-:deep(.photo-marker-content) { width: 48px; height: 48px; padding: 3px; background: #fff; border-radius: 9px; box-shadow: 0 2px 10px #0005; }
-:deep(.photo-marker-content img) { width: 100%; height: 100%; border-radius: 6px; object-fit: cover; }
-:deep(.photo-cluster) { border-radius: 50%; background: #28745925; padding: 5px; }
-:deep(.photo-cluster span) { display: grid; place-items: center; width: 38px; height: 38px; background: #287459; color: white; font-weight: 650; font-size: 14px; border: 2px solid white; border-radius: 50%; box-shadow: 0 2px 10px #0002; }
 @media (max-width: 850px) {
     .photo-map-page { padding: 14px; }
     .map-layout { grid-template-columns: minmax(0, 1fr) 280px; }

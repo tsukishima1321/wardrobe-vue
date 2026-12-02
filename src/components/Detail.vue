@@ -22,9 +22,11 @@ import {
     likeCollectionImage,
     reorderCollection
 } from '@/api/componentRequests';
-import type { CollectionItem, ImageUsagePost, ReorderItem } from '@/api/componentRequests';
+import type { CollectionItem, ImageProperty, ImageUsagePost, ReorderItem } from '@/api/componentRequests';
 import { ZoomIn, ZoomOut, Refresh, Picture, Edit, Check, Plus, Delete, Collection, Upload as UploadIcon, Star, StarFilled, ArrowLeft, ArrowRight, Notebook } from '@element-plus/icons-vue';
 import { ElImageViewer } from 'element-plus';
+import SauceNaoButton from './saucenao/SauceNaoButton.vue';
+import { mergeImageProperties, saveSauceNaoProperties } from '@/api/saucenao';
 import LocationField from './location/LocationField.vue';
 import type { PhotoLocation } from '@/api/location';
 const imgLocation = ref<PhotoLocation | null>(null);
@@ -36,6 +38,7 @@ const imageSrc = computed(() => {
     const version = imageVersion.value ? `?v=${imageVersion.value}` : '';
     return GetImageSrc(`/imagebed/${imgSrc.value}${version}`);
 });
+const imageLoaded = ref(false);
 const enableEdit = ref(false);
 const enableEditText = ref(false);
 
@@ -45,7 +48,7 @@ const collectionItems = ref<CollectionItem[]>([]);
 const collectionVersion = ref(0);
 const collectionLoading = ref(false);
 const addImageDialogVisible = ref(false);
-const selectedFiles = ref<File[]>([]);
+const selectedFiles = ref<{ uid: number; file: File; properties: ImageProperty[] }[]>([]);
 const addingImages = ref(false);
 const addProgress = ref(0);
 const addTotal = ref(0);
@@ -56,11 +59,6 @@ const previewFullSrcs = ref<Record<number, string>>({}); // 缓存已加载的�
 const dragIndex = ref<number | null>(null);
 const dragOverIndex = ref<number | null>(null);
 const reorderPending = ref(false);
-
-interface ImageProperty {
-    name: string;
-    value: string;
-}
 
 const imgTitle = ref('');
 const imgText = ref('');
@@ -126,6 +124,7 @@ const loadImg = async () => {
         const propertysData = await getPropertyList(imgSrc.value as string);
         propertys.value = propertysData as Array<ImageProperty>;
         usedInPosts.value = r.usedInPosts ?? [];
+        imageLoaded.value = true;
     } catch {
         router.push('/login');
     }
@@ -294,6 +293,12 @@ const addProperty = async () => {
     }
 }
 
+const applyRecognition = async (identified: ImageProperty[]) => {
+    const saved = await saveSauceNaoProperties(String(imgSrc.value), identified);
+    propertys.value = mergeImageProperties(propertys.value, saved);
+    ElMessage.success(isCollection.value ? '识图属性已保存到合集' : '识图属性已保存');
+};
+
 const focusPropertyValueInput = () => {
     if (!newPropertyName.value.trim()) {
         return;
@@ -342,7 +347,7 @@ const resetZoom = () => {
 // Collection methods
 const handleAddImageFiles = (file: any) => {
     if (file.raw) {
-        selectedFiles.value.push(file.raw);
+        selectedFiles.value.push({ uid: file.uid, file: file.raw, properties: [] });
     }
     return false;
 };
@@ -356,22 +361,26 @@ const submitAddImages = async () => {
     addTotal.value = selectedFiles.value.length;
     addProgress.value = 0;
     try {
-        for (const file of selectedFiles.value) {
-            await addImageToCollection(imgSrc.value as string, file);
+        for (const item of [...selectedFiles.value]) {
+            try {
+                const saved = await addImageToCollection(String(imgSrc.value), item.file, item.properties);
+                propertys.value = mergeImageProperties(propertys.value, saved.properties ?? item.properties);
+            } catch (error: any) {
+                if (error?.data?.status !== 'Already exists') throw error;
+                if (item.properties.length) await applyRecognition(item.properties);
+            }
+            selectedFiles.value = selectedFiles.value.filter(({ uid }) => uid !== item.uid);
             addProgress.value++;
         }
-        ElMessage.success(`成功添加 ${selectedFiles.value.length} 张图片`);
-        selectedFiles.value = [];
+        ElMessage.success('图片已加入合集');
         addImageDialogVisible.value = false;
-        await loadCollectionImages();
-        imageVersion.value++;
-    } catch (error: any) {
-        if (error?.data?.status === 'Already exists') {
-            ElMessage.warning('部分图片已在合集中');
-        } else {
-            ElMessage.error('添加图片失败');
-        }
+    } catch {
+        ElMessage.error('添加图片失败，请重试剩余图片');
     } finally {
+        if (addProgress.value) {
+            await loadCollectionImages();
+            imageVersion.value++;
+        }
         addingImages.value = false;
     }
 };
@@ -678,7 +687,9 @@ watch(showViewOriginalBtn, (show) => {
                                         @click.stop="handleRemoveFromCollection(item.image_href)" />
                                 </div>
                             </div>
-                            <div class="collection-item-label">{{ item.image_href }}</div>
+                            <div class="collection-item-footer">
+                                <span v-if="item.title" class="collection-item-label">{{ item.title }}</span>
+                            </div>
                         </div>
                         <div v-if="collectionItems.length === 0 && !collectionLoading" class="collection-empty">
                             <el-empty description="合集中暂无图片，点击上方按钮添加" />
@@ -688,8 +699,10 @@ watch(showViewOriginalBtn, (show) => {
 
                 <!-- Add images dialog -->
                 <el-dialog v-model="addImageDialogVisible" title="向合集添加图片" width="min(90vw,500px)"
-                    class="add-image-dialog">
-                    <el-upload drag multiple :auto-upload="false" :on-change="handleAddImageFiles" accept="image/*">
+                    class="add-image-dialog" :close-on-click-modal="false" :close-on-press-escape="!addingImages"
+                    :show-close="!addingImages" @closed="selectedFiles = []">
+                    <el-upload drag multiple :auto-upload="false" :on-change="handleAddImageFiles" accept="image/*"
+                        :show-file-list="false" :disabled="addingImages">
                         <el-icon class="el-icon--upload">
                             <UploadIcon />
                         </el-icon>
@@ -697,6 +710,18 @@ watch(showViewOriginalBtn, (show) => {
                             拖拽文件到此处，或<em>点击上传</em>
                         </div>
                     </el-upload>
+                    <ul v-if="selectedFiles.length" class="collection-upload-list">
+                        <li v-for="item in selectedFiles" :key="item.uid">
+                            <div class="collection-upload-file">
+                                <span>{{ item.file.name }}</span>
+                                <small v-if="item.properties.length">
+                                    {{ item.properties.map(p => `${p.name} · ${p.value}`).join('、') }}
+                                </small>
+                            </div>
+                            <el-button :icon="Delete" aria-label="移除待上传图片" link :disabled="addingImages"
+                                @click="selectedFiles = selectedFiles.filter(file => file.uid !== item.uid)" />
+                        </li>
+                    </ul>
                     <template #footer>
                         <div v-if="addingImages" style="width: 100%; margin-bottom: 12px;">
                             <el-progress :percentage="addTotal > 0 ? Math.round(addProgress / addTotal * 100) : 0"
@@ -704,7 +729,7 @@ watch(showViewOriginalBtn, (show) => {
                         </div>
                         <el-button @click="addImageDialogVisible = false; selectedFiles = []"
                             :disabled="addingImages">取消</el-button>
-                        <el-button type="primary" @click="submitAddImages" :loading="addingImages">
+                        <el-button type="primary" @click="submitAddImages" :loading="addingImages" :disabled="!selectedFiles.length">
                             上传 {{ selectedFiles.length }} 张图片
                         </el-button>
                     </template>
@@ -803,7 +828,11 @@ watch(showViewOriginalBtn, (show) => {
 
                 <!-- Properties -->
                 <div class="section properties-section">
-                    <div class="section-title">属性</div>
+                    <div class="section-header">
+                        <div class="section-title">属性</div>
+                        <SauceNaoButton v-if="imageLoaded && !isCollection" :image="String(imgSrc)" :apply="applyRecognition"
+                            :disabled="propertyActionPending" confirm-text="保存属性" />
+                    </div>
                     <div class="props-list">
                         <div v-for="prop in propertys" :key="prop.name + prop.value" class="prop-item">
                             <span class="prop-name">{{ prop.name }}</span>
@@ -1207,6 +1236,33 @@ watch(showViewOriginalBtn, (show) => {
 .collection-img-wrapper:hover .collection-item-actions-delete {
     opacity: 1;
 }
+
+.collection-item-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.collection-upload-list {
+    display: grid;
+    gap: 8px;
+    padding: 0;
+    margin: 12px 0 0;
+    list-style: none;
+}
+
+.collection-upload-list li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.collection-upload-list .el-button + .el-button { margin-left: 0; }
+.collection-upload-file { display: grid; flex: 1; min-width: 0; gap: 2px; }
+.collection-upload-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collection-upload-file small { color: var(--el-text-color-secondary); overflow-wrap: anywhere; }
 
 .collection-item-label {
     font-size: 11px;

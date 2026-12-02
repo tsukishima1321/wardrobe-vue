@@ -15,8 +15,12 @@ import {
     predictImage,
     createCollection
 } from '@/api/componentRequests';
+import SauceNaoButton from '@/components/saucenao/SauceNaoButton.vue';
+import { mergeImageProperties, saveSauceNaoProperties } from '@/api/saucenao';
+import { normalizePropertyValues, propertyAliasErrorMessage } from '@/api/propertyAliases';
+import type { ImageProperty } from '@/api/componentRequests';
 import { GetImageSrc, ResponseWithError } from '@/api/token';
-import { ref, computed, watch } from 'vue';
+import { ref, computed, onBeforeUnmount, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElLoading, ElMessageBox, ElInput } from 'element-plus';
 import type { UploadFile } from 'element-plus';
@@ -58,7 +62,9 @@ const switchMode = async (newMode: UploadMode) => {
     newKeyword.value = '';
     newPropertyName.value = '';
     newPropertyValue.value = '';
+    fileQueue.value.forEach(releaseFilePreview);
     fileQueue.value = [];
+    imageFormUid = undefined;
     mode.value = newMode;
     currentIndex.value = 0;
 
@@ -71,6 +77,8 @@ const loadUnprocessedImages = async () => {
     const loading = ElLoading.service({ text: '加载待处理图片...' });
     try {
         const list = await listUnprocessedImages();
+        if (!isReprocessMode.value) return;
+        imageFormUid = undefined;
         fileQueue.value = list.map((src, index) => ({
             uid: -index - 1,
             previewUrl: GetImageSrc("/imagebed/" + src),
@@ -95,9 +103,16 @@ interface QueueItem {
     location?: PhotoLocation | null;
     readingLocation?: boolean;
     file?: File;
+    name?: string;
     uid: number;
     previewUrl: string;
     src?: string;
+    draft?: {
+        title: string;
+        date: string;
+        keywords: string[];
+        properties: ImageProperty[];
+    };
     originalData?: {
         keywords: string[];
         properties: { name: string; value: string }[];
@@ -105,6 +120,10 @@ interface QueueItem {
 }
 
 const fileQueue = ref<QueueItem[]>([]);
+const releaseFilePreview = (item: QueueItem) => {
+    if (item.file) URL.revokeObjectURL(item.previewUrl);
+};
+onBeforeUnmount(() => fileQueue.value.forEach(releaseFilePreview));
 const currentIndex = ref(0);
 const currentFile = computed(() => fileQueue.value[currentIndex.value]);
 const imgLocation = computed({
@@ -143,6 +162,7 @@ const newKeyword = ref('');
 const properties = ref<{ name: string; value: string }[]>([]);
 const newPropertyName = ref('');
 const newPropertyValue = ref('');
+const addingProperty = ref(false);
 
 // Hints
 const keywordsHint = ref<string[]>([]);
@@ -213,6 +233,15 @@ const handleFileChange = async (uploadFile: UploadFile) => {
                 ElMessage.warning(res.md5 + ': ' + res.message);
             } else {
                 ElMessage.success(`上传成功: ${uploadFile.name}， MD5: ${res.md5}`);
+                if (isQuickMode.value) {
+                    fileQueue.value.push({
+                        uid: uploadFile.uid,
+                        name: uploadFile.name,
+                        src: res.md5,
+                        previewUrl: GetImageSrc('/imagebed/' + res.md5),
+                    });
+                    await selectFile(fileQueue.value.length - 1);
+                }
             }
         } catch (error: unknown) {
             if (error instanceof ResponseWithError) {
@@ -232,34 +261,39 @@ const handleFileChange = async (uploadFile: UploadFile) => {
         return;
     }
 
-    if (uploadFile.raw) {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-            const newItem: QueueItem = {
-                file: uploadFile.raw!,
-                uid: uploadFile.uid,
-                previewUrl: e.target?.result as string
-            };
-            fileQueue.value.push(newItem);
-            const queued = fileQueue.value.find(item => item.uid === newItem.uid)!;
-            queued.readingLocation = true;
-            void previewLocation(uploadFile.raw!).then(location => {
-                if (queued.location === undefined) queued.location = location;
-            }).catch(() => {
-                ElMessage.warning('位置预读失败，上传时将重试；也可通过地图选点');
-            }).finally(() => { queued.readingLocation = false; });
+    const file = uploadFile.raw;
+    fileQueue.value.push({
+        file,
+        name: file.name,
+        uid: uploadFile.uid,
+        previewUrl: URL.createObjectURL(file),
+        readingLocation: true,
+    });
+    const queued = fileQueue.value[fileQueue.value.length - 1];
+    void previewLocation(file).then(location => {
+        if (queued.location === undefined) queued.location = location;
+    }).catch(() => {
+        if (fileQueue.value.includes(queued)) ElMessage.warning('位置预读失败，上传时将重试；也可通过地图选点');
+    }).finally(() => { queued.readingLocation = false; });
 
-            // If this is the first file added, init form
-            if (fileQueue.value.length === 1) {
-                currentIndex.value = 0;
-                initFormForFile(newItem);
-            }
-        };
-        reader.readAsDataURL(uploadFile.raw);
+    if (fileQueue.value.length === 1) {
+        currentIndex.value = 0;
+        await initFormForFile(queued);
     }
 };
 
+let imageFormUid: number | undefined;
+
 const initFormForFile = async (item: QueueItem) => {
+    imageFormUid = undefined;
+    if (item.draft) {
+        imgTitle.value = item.draft.title;
+        imgDate.value = item.draft.date;
+        keywords.value = item.draft.keywords;
+        properties.value = item.draft.properties;
+        imageFormUid = item.uid;
+        return;
+    }
     keywords.value = [];
     properties.value = [];
 
@@ -279,6 +313,7 @@ const initFormForFile = async (item: QueueItem) => {
                 keywords: [...keywords.value],
                 properties: [...properties.value]
             };
+            imageFormUid = item.uid;
         } catch (e) {
             console.error(e);
             ElMessage.error('获取详情失败');
@@ -289,18 +324,32 @@ const initFormForFile = async (item: QueueItem) => {
         const name = item.file.name;
         imgTitle.value = name.substring(0, name.lastIndexOf('.')) || name;
         imgDate.value = new Date().toISOString().split('T')[0];
+        imageFormUid = item.uid;
+    } else if (isQuickMode.value) {
+        imageFormUid = item.uid;
     }
 };
 
 const selectFile = async (index: number) => {
     if (index >= 0 && index < fileQueue.value.length) {
+        const previous = currentFile.value;
+        if (previous?.uid === fileQueue.value[index].uid && imageFormUid === previous.uid) return;
+        if (previous && previous.uid === imageFormUid) {
+            previous.draft = {
+                title: imgTitle.value,
+                date: imgDate.value,
+                keywords: [...keywords.value],
+                properties: [...properties.value],
+            };
+        }
         currentIndex.value = index;
         await initFormForFile(fileQueue.value[index]);
     }
 };
 
 const removeFile = (index: number) => {
-    fileQueue.value.splice(index, 1);
+    const [removed] = fileQueue.value.splice(index, 1);
+    if (removed) releaseFilePreview(removed);
     if (fileQueue.value.length === 0) {
         currentIndex.value = 0;
     } else {
@@ -315,8 +364,26 @@ const removeFile = (index: number) => {
     }
 };
 
+const applyRecognition = async (identified: ImageProperty[]) => {
+    const item = currentFile.value;
+    if (!item) return;
+    const saved = item.src ? await saveSauceNaoProperties(item.src, identified) : identified;
+    if (item.originalData) {
+        item.originalData.properties = mergeImageProperties(item.originalData.properties, saved);
+    }
+    if (currentFile.value?.uid === item.uid) {
+        properties.value = mergeImageProperties(properties.value, saved);
+    } else if (item.draft) {
+        item.draft.properties = mergeImageProperties(item.draft.properties, saved);
+    }
+    if (item.src) ElMessage.success('识图属性已保存');
+};
+
 const handlePredict = async () => {
-    if (!imgTitle.value.trim()) return;
+    const title = imgTitle.value;
+    if (!title.trim()) return;
+    const item = currentFile.value;
+    const selectedMode = mode.value;
 
     const loadingInstance = ElLoading.service({
         target: '.details-panel',
@@ -325,7 +392,8 @@ const handlePredict = async () => {
     });
 
     try {
-        const res = await predictImage(imgTitle.value);
+        const res = await predictImage(title);
+        if (mode.value !== selectedMode || currentFile.value !== item || imgTitle.value !== title) return;
 
         if (res.keywords) {
             res.keywords.forEach(k => {
@@ -359,7 +427,7 @@ const handlePredict = async () => {
 };
 
 const submitCurrent = async () => {
-    if (!currentFile.value) return;
+    if (!currentFile.value || addingProperty.value) return;
 
     // Reprocess Mode Logic
     if (isReprocessMode.value) {
@@ -369,6 +437,11 @@ const submitCurrent = async () => {
 
     if (!imgTitle.value.trim()) {
         ElMessage.warning('请输入标题');
+        return;
+    }
+
+    if (!imgDate.value && properties.value.length) {
+        ElMessage.warning('请选择日期以保存图片属性');
         return;
     }
 
@@ -498,15 +571,26 @@ const removeKeyword = (k: string) => {
     keywords.value = keywords.value.filter(item => item !== k);
 };
 
-const addProperty = () => {
+const addProperty = async () => {
     const name = newPropertyName.value.trim();
     const value = newPropertyValue.value.trim();
-    if (name && value) {
-        properties.value.push({ name, value });
+    if (!name || !value || addingProperty.value) return;
+
+    const item = currentFile.value;
+    const currentMode = mode.value;
+    addingProperty.value = true;
+    try {
+        const normalized = await normalizePropertyValues([{ name, value }]);
+        if (currentFile.value !== item || mode.value !== currentMode) return;
+        properties.value = mergeImageProperties(properties.value, normalized);
         newPropertyName.value = '';
         newPropertyValue.value = '';
+    } catch (error) {
+        ElMessage.error(propertyAliasErrorMessage(error, '无法添加属性，请重试。'));
+    } finally {
+        addingProperty.value = false;
+        if (currentFile.value === item && mode.value === currentMode) propertyNameInput.value?.focus();
     }
-    propertyNameInput.value?.focus();
 };
 
 const removeProperty = (index: number) => {
@@ -520,6 +604,7 @@ const propertyNameInput = ref<InstanceType<typeof ElInput> | null>(null);
 const creatingCollection = ref(false);
 
 const submitCollection = async () => {
+    if (addingProperty.value) return;
     if (!imgTitle.value.trim()) {
         ElMessage.warning('请输入合集标题');
         return;
@@ -625,13 +710,15 @@ const applyCopyAttributes = (payload: { keywords: string[]; properties: Array<{ 
             <div v-if="fileQueue.length > 0" class="thumbnail-strip">
                 <div class="strip-content">
                     <div v-for="(item, index) in fileQueue" :key="item.uid" class="thumb-item"
-                        :class="{ active: index === currentIndex }" @click="selectFile(index)">
-                        <el-image :src="item.previewUrl" fit="cover" class="thumb-img" />
-                        <div class="thumb-overlay" @click.stop="removeFile(index)">
-                            <el-icon>
-                                <Delete />
-                            </el-icon>
-                        </div>
+                        :class="{ active: index === currentIndex }">
+                        <button type="button" class="thumb-select" :title="item.name"
+                            :aria-label="item.name || `第 ${index + 1} 张图片`" :aria-pressed="index === currentIndex"
+                            @click="selectFile(index)">
+                            <el-image :src="item.previewUrl" fit="cover" alt="" class="thumb-img" />
+                        </button>
+                        <button type="button" class="thumb-remove" aria-label="从队列移除图片" @click="removeFile(index)">
+                            <el-icon><Delete /></el-icon>
+                        </button>
                     </div>
                     <!-- Add More -->
                     <el-upload class="thumb-uploader" multiple :auto-upload="false" :show-file-list="false"
@@ -649,7 +736,7 @@ const applyCopyAttributes = (payload: { keywords: string[]; properties: Array<{ 
         <!-- Right: Details Panel -->
         <div class="details-panel">
             <div class="mode-switch-wrapper">
-                <el-radio-group v-model="mode" size="small" @change="switchMode">
+                <el-radio-group :model-value="mode" size="small" @update:model-value="switchMode($event as UploadMode)">
                     <el-radio-button label="normal">普通上传</el-radio-button>
                     <el-radio-button label="quick">快速上传</el-radio-button>
                     <el-radio-button label="reprocess">补全信息</el-radio-button>
@@ -729,16 +816,17 @@ const applyCopyAttributes = (payload: { keywords: string[]; properties: Array<{ 
                     </div>
                     <div class="add-prop-row">
                         <el-autocomplete v-model="newPropertyName" :fetch-suggestions="querySearchProps"
-                            placeholder="属性名" style="width: 40%" @keyup.enter.prevent="focusPropertyValueInput" />
-                        <el-input v-model="newPropertyValue" placeholder="属性值" style="flex: 1"
+                            placeholder="属性名" style="width: 40%" :disabled="addingProperty" @keyup.enter.prevent="focusPropertyValueInput" />
+                        <el-input v-model="newPropertyValue" placeholder="属性值" style="flex: 1" :disabled="addingProperty"
                             @keyup.enter="addProperty" />
-                        <el-button @click="addProperty">添加</el-button>
+                        <el-button :loading="addingProperty" @click="addProperty">添加</el-button>
                     </div>
                 </div>
 
                 <el-divider />
 
                 <el-button type="primary" size="large" @click="submitCollection" :loading="creatingCollection"
+                    :disabled="addingProperty"
                     style="width: 100%;">
                     <el-icon>
                         <Collection />
@@ -750,6 +838,19 @@ const applyCopyAttributes = (payload: { keywords: string[]; properties: Array<{ 
                 <el-empty description="列表为空" />
                 <el-button v-if="isReprocessMode" type="primary" @click="loadUnprocessedImages">刷新列表</el-button>
             </div>
+            <div v-else-if="isQuickMode" class="panel-content">
+                <div class="section-header">
+                    <span class="section-title">已上传</span>
+                    <SauceNaoButton v-if="currentFile.src" :image="currentFile.src" :apply="applyRecognition"
+                        confirm-text="保存属性" />
+                </div>
+                <div class="props-list">
+                    <div v-for="p in properties" :key="`${p.name}:${p.value}`" class="prop-item">
+                        <span class="prop-name">{{ p.name }}</span>
+                        <span class="prop-value">{{ p.value }}</span>
+                    </div>
+                </div>
+            </div>
             <div v-else class="panel-content">
                 <!-- Header -->
                 <div class="section basic-info">
@@ -757,7 +858,7 @@ const applyCopyAttributes = (payload: { keywords: string[]; properties: Array<{ 
                         <div class="header-left">
                             <span class="queue-info">剩余: {{ fileQueue.length }}</span>
                         </div>
-                        <el-button type="primary" @click="submitCurrent">
+                        <el-button type="primary" :disabled="addingProperty" @click="submitCurrent">
                             <el-icon>
                                 <UploadFilled />
                             </el-icon> {{ isReprocessMode ? '确认完成' : '提交当前' }}
@@ -823,7 +924,12 @@ const applyCopyAttributes = (payload: { keywords: string[]; properties: Array<{ 
 
                 <!-- Properties -->
                 <div class="section">
-                    <div class="section-title">属性</div>
+                    <div class="section-title-row">
+                        <span class="section-title">属性</span>
+                        <SauceNaoButton v-if="currentFile.file || (currentFile.src && currentFile.originalData)"
+                            :image="currentFile.file || currentFile.src!" :apply="applyRecognition"
+                            :confirm-text="isReprocessMode ? '保存属性' : '填入属性'" />
+                    </div>
                     <div class="props-list">
                         <div v-for="(p, i) in properties" :key="i" class="prop-item">
                             <span class="prop-name">{{ p.name }}</span>
@@ -837,11 +943,11 @@ const applyCopyAttributes = (payload: { keywords: string[]; properties: Array<{ 
                     </div>
                     <div class="add-prop-row">
                         <el-autocomplete ref="propertyNameInput" v-model="newPropertyName"
-                            :fetch-suggestions="querySearchProps" placeholder="属性名" style="width: 40%"
+                            :fetch-suggestions="querySearchProps" placeholder="属性名" style="width: 40%" :disabled="addingProperty"
                             @keyup.enter.prevent="focusPropertyValueInput" />
-                        <el-input ref="propertyValueInput" v-model="newPropertyValue" placeholder="属性值" style="flex: 1"
+                        <el-input ref="propertyValueInput" v-model="newPropertyValue" placeholder="属性值" style="flex: 1" :disabled="addingProperty"
                             @keyup.enter="addProperty" />
-                        <el-button @click="addProperty">添加</el-button>
+                        <el-button :loading="addingProperty" @click="addProperty">添加</el-button>
                     </div>
                 </div>
             </div>
@@ -971,23 +1077,42 @@ const applyCopyAttributes = (payload: { keywords: string[]; properties: Array<{ 
     display: block;
 }
 
-.thumb-overlay {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(0, 0, 0, 0.5);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    opacity: 0;
-    transition: opacity 0.2s;
-    color: #fff;
+.thumb-select {
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
 }
 
-.thumb-item:hover .thumb-overlay {
+.thumb-select:focus-visible { outline-offset: -3px; }
+
+.thumb-remove {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.6);
+    color: white;
+    cursor: pointer;
+    opacity: 0;
+}
+
+.thumb-item:hover .thumb-remove,
+.thumb-item:focus-within .thumb-remove {
     opacity: 1;
+}
+
+@media (hover: none) {
+    .thumb-remove { opacity: 1; }
 }
 
 .add-thumb {

@@ -22,11 +22,12 @@ const ZOOM_CONFIG = [
   { columns: 6, thumbnail: 'medium', granularity: 'day' as const },
 ]
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   images: GalleryImageItem[]
   isLoading?: boolean
   hasMore?: boolean
-}>()
+  sortOrder?: string
+}>(), { sortOrder: 'desc' })
 
 const emit = defineEmits<{
   itemClick: [src: string]
@@ -77,7 +78,9 @@ const sections = computed<DateSection[]>(() => {
       groups.set(key, [img])
     }
   }
-  const keys = Array.from(groups.keys()).sort((a, b) => b.localeCompare(a))
+  const keys = Array.from(groups.keys()).sort((a, b) =>
+    props.sortOrder === 'asc' ? a.localeCompare(b) : b.localeCompare(a)
+  )
   return keys.map(key => ({
     label: formatSectionLabel(key, granularity.value),
     images: groups.get(key)!,

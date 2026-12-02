@@ -74,6 +74,11 @@ onBeforeUnmount(() => {
 <style scoped>
 .map-canvas { position: relative; width: 100%; height: 100%; min-height: 260px; isolation: isolate; background: #e9efeb; }
 .map-host { height: 100%; width: 100%; min-height: inherit; z-index: 0; }
+:deep(.photo-marker) { background: transparent; border: 0; }
+:deep(.photo-marker-content) { width: 48px; height: 48px; padding: 3px; background: #fff; border-radius: 9px; box-shadow: 0 2px 10px #0005; }
+:deep(.photo-marker-content img) { width: 100%; height: 100%; border-radius: 6px; object-fit: cover; }
+:deep(.photo-cluster) { border-radius: 50%; background: #28745925; padding: 5px; }
+:deep(.photo-cluster span) { display: grid; place-items: center; width: 38px; height: 38px; background: #287459; color: white; font-weight: 650; font-size: 14px; border: 2px solid white; border-radius: 50%; box-shadow: 0 2px 10px #0002; }
 .tile-warning { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 2; padding: 10px 14px; border-radius: 8px; background: #fff8e6; color: #805b20; font-size: 13px; width: max-content; max-width: 85%; box-shadow: 0 2px 12px #0001; }
 .tile-warning button { border: 0; background: none; color: #287459; cursor: pointer; }
 </style>

@@ -3,16 +3,23 @@ import {
     Memo,
     Box,
     Tickets,
+    PriceTag,
     Expand,
     Fold,
 } from '@element-plus/icons-vue'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import ManageOcr from './manage/ManageOcr.vue'
 import ManageBackup from './manage/ManageBackup.vue'
 import ManageUserDict from './manage/ManageUserDict.vue'
+import ManagePropertyAliases from './manage/ManagePropertyAliases.vue'
 import Config from './manage/Config.vue'
 
+const route = useRoute();
 const activeIndex = ref('1');
+watch(() => route.query.section, (section) => {
+    if (section === 'config') activeIndex.value = '4';
+}, { immediate: true });
 const isMenuCollapsed = ref(false);
 
 const handleSelect = (key: string, keyPath: string[]) => {
@@ -35,7 +42,7 @@ const toggleMenuCollapse = () => {
                         text />
                 </div>
 
-                <el-menu default-active="1" @select="handleSelect" :collapse="isMenuCollapsed"
+                <el-menu :default-active="activeIndex" @select="handleSelect" :collapse="isMenuCollapsed"
                     :collapse-transition="true">
                     <el-menu-item index="0">
                     </el-menu-item>
@@ -63,6 +70,10 @@ const toggleMenuCollapse = () => {
                         </el-icon>
                         <span>配置</span>
                     </el-menu-item>
+                    <el-menu-item index="5">
+                        <el-icon><PriceTag /></el-icon>
+                        <span>属性别名</span>
+                    </el-menu-item>
                 </el-menu>
             </div>
         </el-col>
@@ -70,6 +81,7 @@ const toggleMenuCollapse = () => {
         <ManageBackup v-if="activeIndex === '2'" />
         <ManageUserDict v-if="activeIndex === '3'" />
         <Config v-if="activeIndex === '4'" />
+        <ManagePropertyAliases v-if="activeIndex === '5'" />
     </el-row>
 </template>
 

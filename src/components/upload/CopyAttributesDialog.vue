@@ -6,6 +6,7 @@ import { debounce } from 'lodash';
 import { GetImageSrc } from '@/api/token';
 import { getImageDetail, searchImages } from '@/api/componentRequests';
 import type { ImageProperty, SearchRequest } from '@/api/componentRequests';
+import { normalizePropertyValues } from '@/api/propertyAliases';
 import { mockImages } from '@/mocks/blog';
 
 interface CopyAttrItem {
@@ -39,6 +40,7 @@ const page = ref(0);
 const totalPage = ref(0);
 const loading = ref(false);
 const loadingMore = ref(false);
+const applying = ref(false);
 const scrollRef = ref<HTMLElement>();
 
 const buildParams = (pageNumber: number): SearchRequest => ({
@@ -111,6 +113,7 @@ const onScroll = () => {
 };
 
 const apply = async (item: CopyAttrItem) => {
+    if (applying.value) return;
     if (props.mock) {
         emit('apply', {
             keywords: ['日常', '照片'],
@@ -119,16 +122,17 @@ const apply = async (item: CopyAttrItem) => {
         visible.value = false;
         return;
     }
+    applying.value = true;
     try {
         const data = await getImageDetail(item.src);
-        emit('apply', {
-            keywords: data.keywords ?? [],
-            properties: data.properties ?? [],
-        });
+        const properties = await normalizePropertyValues(data.properties ?? []);
+        emit('apply', { keywords: data.keywords ?? [], properties });
         visible.value = false;
     } catch (error) {
         console.error('get copy attributes failed', error);
-        ElMessage.error('获取图片属性失败');
+        ElMessage.error('复制图片属性失败，请重试');
+    } finally {
+        applying.value = false;
     }
 };
 
@@ -141,12 +145,12 @@ watch(() => props.modelValue, (isOpen) => {
 
 <template>
     <el-dialog v-model="visible" title="复制属性" width="560px" append-to-body :close-on-click-modal="false"
-        class="copy-attr-dialog">
+        class="copy-attr-dialog" :close-on-press-escape="!applying" :show-close="!applying">
         <div class="copy-attr-search">
             <el-input v-model="search" placeholder="搜索标题或内容" clearable :prefix-icon="Search"
                 @input="onSearch" />
         </div>
-        <div ref="scrollRef" class="copy-attr-grid" @scroll="onScroll">
+        <div ref="scrollRef" class="copy-attr-grid" v-loading="applying" @scroll="onScroll">
             <div v-if="loading && items.length === 0" class="copy-attr-empty">
                 <el-skeleton :rows="6" animated />
             </div>

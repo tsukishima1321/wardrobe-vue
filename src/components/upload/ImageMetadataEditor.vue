@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { CopyDocument, MagicStick, Plus, Delete } from '@element-plus/icons-vue';
 import { debounce } from 'lodash';
 import { getSearchHints, predictImage } from '@/api/componentRequests';
 import type { ImageProperty } from '@/api/componentRequests';
+import { normalizePropertyValues, propertyAliasErrorMessage } from '@/api/propertyAliases';
+import { mergeImageProperties } from '@/api/saucenao';
 import CopyAttributesDialog from './CopyAttributesDialog.vue';
 import type { ImageMetadataValue } from './types';
 import LocationField from '@/components/location/LocationField.vue';
@@ -21,6 +23,11 @@ const props = withDefaults(defineProps<{
     compact: false,
     mock: false,
 });
+
+const normalizingProperty = defineModel<boolean>('normalizingProperty', { default: false });
+let disposed = false;
+
+onBeforeUnmount(() => { disposed = true; });
 
 const emit = defineEmits<{
     (e: 'update:modelValue', value: ImageMetadataValue): void;
@@ -100,18 +107,24 @@ const removeKeyword = (keyword: string) => {
     update({ keywords: props.modelValue.keywords.filter((item) => item !== keyword) });
 };
 
-const addProperty = () => {
+const addProperty = async () => {
     const name = newPropertyName.value.trim();
     const value = newPropertyValue.value.trim();
-    if (!name || !value) return;
-    if (props.modelValue.properties.some((item) => item.name === name && item.value === value)) {
+    if (!name || !value || normalizingProperty.value) return;
+
+    const pending = [{ name, value }];
+    normalizingProperty.value = true;
+    try {
+        const normalized = props.mock ? pending : await normalizePropertyValues(pending);
+        if (disposed) return;
+        update({ properties: mergeImageProperties(props.modelValue.properties, normalized) });
         newPropertyName.value = '';
         newPropertyValue.value = '';
-        return;
+    } catch (error) {
+        if (!disposed) ElMessage.error(propertyAliasErrorMessage(error, '无法添加属性，请重试。'));
+    } finally {
+        if (!disposed) normalizingProperty.value = false;
     }
-    update({ properties: [...props.modelValue.properties, { name, value }] });
-    newPropertyName.value = '';
-    newPropertyValue.value = '';
 };
 
 const removeProperty = (index: number) => {
@@ -246,10 +259,10 @@ const applyCopyAttributes = (payload: { keywords: string[]; properties: ImagePro
             </div>
             <div class="add-prop-row">
                 <el-autocomplete v-model="newPropertyName" :fetch-suggestions="querySearchProps" placeholder="属性名"
-                    size="small" style="width: 36%" @keyup.enter.prevent="addProperty" />
+                    size="small" style="width: 36%" :disabled="normalizingProperty" @keyup.enter.prevent="addProperty" />
                 <el-input v-model="newPropertyValue" placeholder="属性值" size="small" style="flex: 1"
-                    @keyup.enter="addProperty" />
-                <el-button size="small" @click="addProperty">添加</el-button>
+                    :disabled="normalizingProperty" @keyup.enter="addProperty" />
+                <el-button size="small" :loading="normalizingProperty" @click="addProperty">添加</el-button>
             </div>
         </div>
 

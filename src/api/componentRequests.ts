@@ -180,6 +180,7 @@ export interface MessageData {
     timestamp: string;
     status: string;
     link?: string;
+    replacesType?: boolean;
 }
 
 export interface SearchRequest {
@@ -539,8 +540,10 @@ export const getMessageList = async (): Promise<MessageData[]> => {
     return fetchDataAutoRetry('/api/message/list/', {}, 'POST') as Promise<MessageData[]>;
 };
 
-export const createMessageStream = (token: string): EventSource => {
-    return new EventSource('/api/message/stream/?token=' + token);
+export const createMessageStream = (token: string, afterId?: number): EventSource => {
+    const params = new URLSearchParams({ token });
+    if (afterId !== undefined) params.set('after', String(afterId));
+    return new EventSource(`/api/message/stream/?${params}`);
 };
 
 export const searchImages = async (params: SearchRequest): Promise<SearchResponse> => {
@@ -621,11 +624,12 @@ export const createCollection = async (data: CollectionCreateRequest): Promise<{
     return fetchDataAutoRetry('/api/collection/create/', data, 'POST') as Promise<{ status: string; href: string }>;
 };
 
-export const addImageToCollection = async (src: string, imageFile: File): Promise<{ status: string; image_href: string; sort_order: number }> => {
+export const addImageToCollection = async (src: string, imageFile: File, sourceProperties: ImageProperty[] = []): Promise<{ status: string; image_href: string; sort_order: number; properties?: ImageProperty[] }> => {
     const formData = new FormData();
     formData.append('src', src);
     formData.append('image', imageFile);
-    return fetchDataAutoRetry('/api/collection/add/', formData, 'POST', false) as Promise<{ status: string; image_href: string; sort_order: number }>;
+    if (sourceProperties.length) formData.append('sourceProperties', JSON.stringify(sourceProperties));
+    return fetchDataAutoRetry('/api/collection/add/', formData, 'POST', false) as Promise<{ status: string; image_href: string; sort_order: number; properties?: ImageProperty[] }>;
 };
 
 export const removeImageFromCollection = async (src: string, image_href: string): Promise<{ status: string }> => {

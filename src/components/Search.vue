@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUpdated, useTemplateRef, watch,type Ref } from 'vue';
+import { ref, computed, onMounted, onUpdated, useTemplateRef, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import Masonry from 'masonry-layout';
 import { debounce } from 'lodash';
@@ -197,7 +197,7 @@ watch(imageList, (newList) => {
   }))
 }, { deep: true, immediate: true })
 
-let galleryGrid: Ref<InstanceType<typeof GalleryGrid>> | null = null
+const galleryRevision = ref(0)
 
 const galleryHasMore = computed(() =>
   displayMode.value === 'gallery' && (totalPage.value === 0 || page.value < totalPage.value)
@@ -253,9 +253,7 @@ const updateSearch = debounce(async (resetpage: boolean = true) => {
             imageList.value.push(...newItems);
         } else {
             imageList.value = newItems;
-            if(galleryGrid?.value) {
-                galleryGrid.value.zoomLevel = 3;
-            }
+            galleryRevision.value++;
         }
     } catch (error) {
         console.error(error);
@@ -265,6 +263,7 @@ const updateSearch = debounce(async (resetpage: boolean = true) => {
 }, 200);
 
 function loadMoreGallery() {
+  if (isLoading.value || !galleryHasMore.value) return
   page.value++
   updateSearch(false)
 }
@@ -492,6 +491,9 @@ watch(searchParams, () => {
 }, { deep: true });
 
 watch(displayMode, (newVal) => {
+    if (newVal === 'gallery') {
+        searchParams.value.sortBy = 'date';
+    }
     updateSearch(true);
     if (newVal === 'masonry') {
         setTimeout(() => {
@@ -506,7 +508,6 @@ watch(displayMode, (newVal) => {
 });
 
 onMounted(() => {
-    galleryGrid = useTemplateRef('galleryGrid') as Ref<InstanceType<typeof GalleryGrid>>;
     updateSearchHint();
     updateSearch();
 });
@@ -566,8 +567,9 @@ onMounted(() => {
                 </div>
 
                 <div v-else class="gallery-results">
-                    <GalleryGrid ref="galleryGrid"
+                    <GalleryGrid :key="galleryRevision"
                         :images="galleryImages"
+                        :sortOrder="searchParams.sortOrder"
                         :isLoading="isLoading"
                         :hasMore="galleryHasMore"
                         @itemClick="galleryItemClick"
